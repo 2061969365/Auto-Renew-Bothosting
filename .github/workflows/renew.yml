@@ -2,21 +2,23 @@ name: Auto Renew Bot-hosting
 
 on:
   schedule:
-    - cron: '30 22 * * *' # 每天UTC 1点 (北京时间9点, 一般都会推迟),自行根据服务到期时间调整
+    # 每天 UTC 22:30（北京时间 06:30）。GitHub 定时任务通常会延迟，按自己的到期时间调整。
+    - cron: '30 22 * * *'
   workflow_dispatch:
 
 jobs:
   Renew-bot:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     permissions:
       actions: write
       contents: read
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
 
       - name: ⚙ 设置 Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
@@ -24,8 +26,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk jq wget
-          pip install seleniumbase requests
-          seleniumbase install chromedriver
+          python -m pip install --upgrade pip
+          pip install seleniumbase requests requests[socks]
+          seleniumbase install chromedriver || sbase install chromedriver
 
       - name: ⚙ 设置代理 (sing-box)
         continue-on-error: true
@@ -40,8 +43,20 @@ jobs:
           PASSWORD: ${{ secrets.PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          IS_PROXY: ${{ secrets.NODE_LINK != '' && 'true' || 'false' }}
+          PROXY_SERVER: socks5://127.0.0.1:1080
+          HEADLESS: 'false'
         run: |
-          xvfb-run --auto-servernum python3 app.py
+          xvfb-run --auto-servernum --server-args="-screen 0 1366x900x24" python3 app.py
+
+      - name: 📸 上传失败截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 🧽 清理进程和临时文件
         if: always()
