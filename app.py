@@ -52,14 +52,19 @@ def send_telegram_message(message: str):
         print(f"❌ Telegram 发送失败: {e}")
 
 
+def mask_email(email: str) -> str:
+    if "@" in email:
+        name, domain = email.split("@", 1)
+        if len(name) > 4:
+            return f"{name[:2]}****{name[-2:]}@{domain}"
+        return f"{name}@{domain}"
+    return email[:2] + "****"
+
+
 def format_notification(status: str, extra: str = "", error: str = "", expiry_date: str = "") -> str:
     local_time = time.gmtime(time.time() + 8 * 3600)
     now = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
-    if "@" in EMAIL:
-        name, domain = EMAIL.split("@", 1)
-        masked_email = f"{name[:2]}****{name[-2:]}@{domain}" if len(name) > 4 else f"{name}@{domain}"
-    else:
-        masked_email = EMAIL[:2] + "****"
+    masked_email = mask_email(EMAIL)
 
     lines = [
         "🇫🇮 Bot-hosting 续期通知",
@@ -622,6 +627,10 @@ return null;
 def renew(sb) -> None:
     text = wait_stable_text(sb, timeout=30)
 
+    workspace = re.search(r"([^\n]{1,40})'s Workspace", text)
+    if workspace:
+        print(f"👤 站点用户名: {workspace.group(1)}")
+
     if re.search(r"no renewal needed while you have no bots|cycle starts when you deploy", text, re.I):
         print("ℹ️ 当前没有部署，免费续期周期尚未开始，无需续期")
         send_telegram_message(format_notification(
@@ -805,6 +814,7 @@ def main():
     print("#" * 25)
     print("   Bot-hosting 自动续期")
     print("#" * 25)
+    print(f"👤 登录账号(脱敏): {mask_email(EMAIL)}")
 
     proxy_server = ""
     if IS_PROXY:
