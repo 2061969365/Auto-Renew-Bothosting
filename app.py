@@ -117,6 +117,44 @@ def wait_for_any(sb, selectors, timeout=20):
     return None
 
 
+def wait_stable_text(sb, timeout=30, min_len=200, stable_for=3):
+    """等待 SvelteKit 客户端渲染/接口数据加载完成（页面文本稳定）。"""
+    deadline = time.time() + timeout
+    last = ""
+    stable = 0
+    while time.time() < deadline:
+        text = page_text(sb)
+        if text == last and len(text) >= min_len:
+            stable += 1
+            if stable >= stable_for:
+                return text
+        else:
+            stable = 0
+        last = text
+        sb.sleep(1)
+    return last
+
+
+def debug_page(sb, text):
+    """只打印与续期相关的行，并对邮箱做脱敏，避免公开日志泄露账号信息。"""
+    print(f"   [debug] url={sb.get_current_url()} text_len={len(text)}")
+    try:
+        buttons = js(
+            sb,
+            "return Array.from(document.querySelectorAll('button,a,[role=button]'))"
+            ".map(function(e){return (e.innerText||'').trim();})"
+            ".filter(Boolean).slice(0, 40);",
+            [],
+        )
+        print(f"   [debug] buttons={buttons}")
+    except Exception:
+        pass
+    for line in str(text).splitlines():
+        if re.search(r"(renew|due|expire|plan|billing|free|deploy)", line, re.I):
+            safe = line.replace(EMAIL, "***") if EMAIL else line
+            print("   [debug] " + safe.strip()[:200])
+
+
 def screenshot(sb, name: str):
     try:
         os.makedirs("screenshots", exist_ok=True)
@@ -593,7 +631,7 @@ return null;
 
 
 def renew(sb) -> None:
-    text = page_text(sb)
+    text = wait_stable_text(sb, timeout=30)
     current_expiry = extract_expiry_date(text)
     if current_expiry:
         print(f"📅 当前到期日期: {current_expiry}")
@@ -621,6 +659,7 @@ def renew(sb) -> None:
             ))
         else:
             print("ℹ️ 未找到可用的续期按钮或倒计时，状态未知")
+            debug_page(sb, text)
             send_telegram_message(format_notification(
                 "ℹ️ 无需续期",
                 extra="当前状态未知，请手动检查",
