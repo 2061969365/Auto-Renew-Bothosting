@@ -138,17 +138,6 @@ def wait_stable_text(sb, timeout=30, min_len=200, stable_for=3):
 def debug_page(sb, text):
     """只打印与续期相关的行，并对邮箱做脱敏，避免公开日志泄露账号信息。"""
     print(f"   [debug] url={sb.get_current_url()} text_len={len(text)}")
-    try:
-        buttons = js(
-            sb,
-            "return Array.from(document.querySelectorAll('button,a,[role=button]'))"
-            ".map(function(e){return (e.innerText||'').trim();})"
-            ".filter(Boolean).slice(0, 40);",
-            [],
-        )
-        print(f"   [debug] buttons={buttons}")
-    except Exception:
-        pass
     for line in str(text).splitlines():
         if re.search(r"(renew|due|expire|plan|billing|free|deploy)", line, re.I):
             safe = line.replace(EMAIL, "***") if EMAIL else line
@@ -632,6 +621,15 @@ return null;
 
 def renew(sb) -> None:
     text = wait_stable_text(sb, timeout=30)
+
+    if re.search(r"no renewal needed while you have no bots|cycle starts when you deploy", text, re.I):
+        print("ℹ️ 当前没有部署，免费续期周期尚未开始，无需续期")
+        send_telegram_message(format_notification(
+            "ℹ️ 无需续期",
+            extra="当前没有部署，4 天续期周期从部署后开始",
+        ))
+        return
+
     current_expiry = extract_expiry_date(text)
     if current_expiry:
         print(f"📅 当前到期日期: {current_expiry}")
