@@ -8,11 +8,36 @@
 
 | Secret 名称 | 是否必填 | 说明 |
 |---|---|---|
-| `EMAIL` | ✅ 必填 | 登录和通知使用的邮箱 |
-| `PASSWORD` | ✅ 必填 | 登录密码（控制台右上角头像里设置） |
+| `EMAIL` | 单账号时必填 | 登录和通知使用的邮箱 |
+| `PASSWORD` | 单账号时必填 | 登录密码（控制台右上角头像里设置） |
+| `ACCOUNTS` | 多账号时必填 | 多账号列表，格式见下方“多账号” |
 | `NODE_LINK` | ❌ 可选 | 代理链接（`vless://` `vmess://` `trojan://` `hysteria2://` `tuic://` `anytls://` `socks5://`） |
 | `TG_BOT_TOKEN` | ❌ 可选 | Telegram Bot Token（用于通知） |
 | `TG_CHAT_ID` | ❌ 可选 | Telegram Chat ID |
+
+## 👥 多账号
+
+在 `Settings → Secrets and variables → Actions` 新增一个 `ACCOUNTS` secret，每行一个账号：
+
+```text
+email1@example.com|password1
+email2@example.com|password2
+email3@example.com|password3|123456789
+```
+
+- 分隔符用 `|`（也兼容 `email,password`）。
+- 第三个字段可选，是该账号单独的 Telegram Chat ID。
+- 第四个字段可选，是该账号单独的代理，例如 `socks5://127.0.0.1:2080`（需要该端口已有代理在运行）。
+- 密码里包含 `|` 时请改用 JSON 格式：
+
+```json
+[
+  {"email": "email1@example.com", "password": "p|1"},
+  {"email": "email2@example.com", "password": "p2", "tg_chat_id": "123456789"}
+]
+```
+
+脚本会按顺序逐个账号启动独立浏览器会话（避免 cookie 串号），默认每个账号之间等待 30 秒，可用 `SLEEP_BETWEEN_ACCOUNTS` 调整。设置了 `ACCOUNTS` 时忽略 `EMAIL`/`PASSWORD`。
 
 ## 部署
 
@@ -34,7 +59,7 @@
 ## 注意事项
 
 - 站点可能对自动化续期返回 `Automatic renewals are not allowed. Renew from your own browser.`，这是服务端策略，脚本会如实通知，无法在客户端绕过。
-- 自动续期不代表可以无底线薅羊毛，不建议多账号。
+- 多账号有风控风险，建议每个账号使用独立出口 IP（`ACCOUNTS` 第四个字段或拆成多个 fork）。
 - cron 时间不一定准确，可在 Actions 设置里暂停/开启来调整。
 
 ## ⚠️ 免责声明

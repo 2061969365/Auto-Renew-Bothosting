@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import ctypes
+import json
 import os
 import random
 import re
@@ -20,28 +21,108 @@ PASSWORD = os.environ.get("PASSWORD") or ""
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID") or ""
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""
 
+# 多账号：ACCOUNTS 每行一个账号，格式 email|password 或 email|password|TG_CHAT_ID
+# 也支持 JSON 数组：[{"email":"a@b.com","password":"x","tg_chat_id":"123"}]
+ACCOUNTS = os.environ.get("ACCOUNTS") or ""
+
 IS_PROXY = (os.environ.get("IS_PROXY", "false").strip().lower() in ("1", "true", "yes", "on"))
 PROXY_SERVER = os.environ.get("PROXY_SERVER", "").strip() or "socks5://127.0.0.1:1080"
 HEADLESS = (os.environ.get("HEADLESS", "false").strip().lower() in ("1", "true", "yes", "on"))
 
+try:
+    SLEEP_BETWEEN_ACCOUNTS = max(0, int(os.environ.get("SLEEP_BETWEEN_ACCOUNTS", "30")))
+except ValueError:
+    SLEEP_BETWEEN_ACCOUNTS = 30
+
 BASE_URL = "https://bot-hosting.net"
 BILLINGS_URL = f"{BASE_URL}/dash/billings"
 
-if not (EMAIL and PASSWORD):
-    print("ℹ️ 未配置 EMAIL 和 PASSWORD, 脚本终止。")
-    sys.exit(1)
+
+# ---------------- 账号解析 ----------------
+def parse_account_line(line: str):
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    # 优先用 | 分隔，兼容 email,password
+    delim = "|" if "|" in line else ","
+    parts = [p.strip() for p in line.split(delim, 3)]
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        return None
+    account = {"email": parts[0], "password": parts[1]}
+    if len(parts) >= 3 and parts[2]:
+        account["tg_chat_id"] = parts[2]
+    if len(parts) >= 4 and parts[3]:
+        account["proxy"] = parts[3]
+    return account
+
+
+def load_accounts():
+    accounts = []
+    raw = ACCOUNTS.strip()
+    if raw:
+        if raw.startswith("["):
+            try:
+                data = json.loads(raw)
+            except Exception as e:
+                print(f"❌ ACCOUNTS JSON 解析失败: {e}")
+                return []
+            for item in data:
+                if isinstance(item, str):
+                    account = parse_account_line(item)
+                elif isinstance(item, dict):
+                    account = {
+                        "email": str(item.get("email", "")).strip(),
+                        "password": str(item.get("password", "")).strip(),
+                    }
+                    if item.get("tg_chat_id"):
+                        account["tg_chat_id"] = str(item["tg_chat_id"]).strip()
+                    if item.get("proxy"):
+                        account["proxy"] = str(item["proxy"]).strip()
+                else:
+                    account = None
+                if account and account.get("email") and account.get("password"):
+                    accounts.append(account)
+                else:
+                    print("⚠️ 跳过无效的 ACCOUNTS 条目")
+        else:
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                account = parse_account_line(line)
+                if account:
+                    accounts.append(account)
+                else:
+                    print(f"⚠️ 跳过格式错误的账号行: {line[:40]}")
+
+    # 向后兼容：只配置了 EMAIL/PASSWORD 时按单账号处理
+    if not accounts and EMAIL and PASSWORD:
+        accounts.append({"email": EMAIL, "password": PASSWORD})
+
+    # 按邮箱去重
+    seen = set()
+    unique = []
+    for account in accounts:
+        key = account["email"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(account)
+    return unique
 
 
 # ---------------- 通知 ----------------
-def send_telegram_message(message: str):
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+def send_telegram_message(message: str, chat_id: str = "", token: str = ""):
+    chat_id = chat_id or TG_CHAT_ID
+    token = token or TG_BOT_TOKEN
+    if not token or not chat_id:
         print("⚠️ Telegram 未配置，跳过通知")
         return
-    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
         resp = requests.post(
             url,
-            json={"chat_id": TG_CHAT_ID, "text": message, "disable_web_page_preview": True},
+            json={"chat_id": chat_id, "text": message, "disable_web_page_preview": True},
             timeout=15,
         )
         if resp.ok:
@@ -61,10 +142,10 @@ def mask_email(email: str) -> str:
     return email[:2] + "****"
 
 
-def format_notification(status: str, extra: str = "", error: str = "", expiry_date: str = "") -> str:
+def format_notification(status: str, extra: str = "", error: str = "", expiry_date: str = "", email: str = "") -> str:
     local_time = time.gmtime(time.time() + 8 * 3600)
     now = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
-    masked_email = mask_email(EMAIL)
+    masked_email = mask_email(email or EMAIL)
 
     lines = [
         "🇫🇮 Bot-hosting 续期通知",
@@ -140,12 +221,12 @@ def wait_stable_text(sb, timeout=30, min_len=200, stable_for=3):
     return last
 
 
-def debug_page(sb, text):
+def debug_page(sb, text, email=""):
     """只打印与续期相关的行，并对邮箱做脱敏，避免公开日志泄露账号信息。"""
     print(f"   [debug] url={sb.get_current_url()} text_len={len(text)}")
     for line in str(text).splitlines():
         if re.search(r"(renew|due|expire|plan|billing|free|deploy)", line, re.I):
-            safe = line.replace(EMAIL, "***") if EMAIL else line
+            safe = line.replace(email, "***") if email else line
             print("   [debug] " + safe.strip()[:200])
 
 
@@ -491,7 +572,7 @@ def dismiss_review_prompt(sb):
                 pass
 
 
-def login(sb) -> bool:
+def login(sb, email: str, password: str) -> bool:
     print("🚀 启动浏览器...")
     sb.open(f"{BASE_URL}/login")
     sb.wait_for_ready_state_complete()
@@ -504,7 +585,7 @@ def login(sb) -> bool:
             print("❌ 登录页未加载出邮箱输入框")
             return False
         print("📧 填写邮箱...")
-        sb.type(email_selector, EMAIL)
+        sb.type(email_selector, email)
         sb.sleep(0.5)
         print("🖱️ 点击 Continue with email")
         sb.click('button[type="submit"]')
@@ -517,13 +598,13 @@ def login(sb) -> bool:
         except Exception:
             current_email = ""
         if not current_email.strip():
-            sb.type("#ea-email", EMAIL)
+            sb.type("#ea-email", email)
     else:
-        sb.type("#ea-email", EMAIL)
+        sb.type("#ea-email", email)
 
     # 第二步：密码 + Turnstile -> Sign in
     print("🔑 填写密码...")
-    sb.type("#ea-password", PASSWORD)
+    sb.type("#ea-password", password)
     sb.sleep(1)
 
     if wait_turnstile_present(sb, timeout=15):
@@ -624,7 +705,7 @@ return null;
 """
 
 
-def renew(sb) -> None:
+def renew(sb, email: str = "") -> None:
     text = wait_stable_text(sb, timeout=30)
 
     workspace = re.search(r"([^\n]{1,40})'s Workspace", text)
@@ -636,6 +717,7 @@ def renew(sb) -> None:
         send_telegram_message(format_notification(
             "ℹ️ 无需续期",
             extra="当前没有部署，4 天续期周期从部署后开始",
+            email=email,
         ))
         return
 
@@ -663,14 +745,16 @@ def renew(sb) -> None:
                 "⏳ 未到续期时间",
                 extra=f"⏱️ 可续期时间: {friendly}后",
                 expiry_date=current_expiry or "（未获取到）",
+                email=email,
             ))
         else:
             print("ℹ️ 未找到可用的续期按钮或倒计时，状态未知")
-            debug_page(sb, text)
+            debug_page(sb, text, email)
             send_telegram_message(format_notification(
                 "ℹ️ 无需续期",
                 extra="当前状态未知，请手动检查",
                 expiry_date=current_expiry or "（未获取到）",
+                email=email,
             ))
         return
 
@@ -693,6 +777,7 @@ def renew(sb) -> None:
         screenshot(sb, "renew-dialog-missing")
         send_telegram_message(format_notification(
             "❌ 续期失败", error="未出现续期弹窗", expiry_date=current_expiry or "（未获取到）",
+            email=email,
         ))
         return
 
@@ -703,6 +788,7 @@ def renew(sb) -> None:
             screenshot(sb, "renew-turnstile-failed")
             send_telegram_message(format_notification(
                 "❌ 续期失败", error="Turnstile 验证未通过", expiry_date=current_expiry or "（未获取到）",
+                email=email,
             ))
             return
     else:
@@ -721,6 +807,7 @@ def renew(sb) -> None:
         screenshot(sb, "renew-confirm-missing")
         send_telegram_message(format_notification(
             "❌ 续期失败", error="未找到续期确认按钮", expiry_date=current_expiry or "（未获取到）",
+            email=email,
         ))
         return
 
@@ -771,6 +858,7 @@ def renew(sb) -> None:
             "✅ 续期成功",
             extra=(f"⏱️ 可续期时间: {format_countdown(new_countdown)}后" if new_countdown else "到期时间已更新"),
             expiry_date=new_expiry or current_expiry or "（未获取到）",
+            email=email,
         ))
         return
 
@@ -781,6 +869,7 @@ def renew(sb) -> None:
             error="站点拒绝自动续期（Automatic renewals are not allowed）"
             if "automatic" in error_message else error_message,
             expiry_date=new_expiry or current_expiry or "（未获取到）",
+            email=email,
         ))
         return
 
@@ -790,6 +879,7 @@ def renew(sb) -> None:
         "⚠️ 续期可能未成功",
         extra="请登录后台检查",
         expiry_date=new_expiry or current_expiry or "（未获取到）",
+        email=email,
     ))
 
 
@@ -810,25 +900,31 @@ def get_current_ip(proxy_server: str = "") -> str:
 
 
 # ---------------- 主流程 ----------------
-def main():
-    print("#" * 25)
-    print("   Bot-hosting 自动续期")
-    print("#" * 25)
-    print(f"👤 登录账号(脱敏): {mask_email(EMAIL)}")
-
-    proxy_server = ""
-    if IS_PROXY:
-        parsed = urlparse(PROXY_SERVER)
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 1080
-        if tcp_alive(host, port):
-            proxy_server = PROXY_SERVER
-            print(f"🔗 挂载代理: {proxy_server}")
-        else:
-            print(f"⚠️ 代理 {PROXY_SERVER} 不可用，改为直连")
-    else:
+def resolve_proxy(account):
+    candidate = account.get("proxy") or (PROXY_SERVER if IS_PROXY else "")
+    if not candidate:
         print("🍭 未使用代理，直连访问")
+        return ""
+    parsed = urlparse(candidate)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 1080
+    if tcp_alive(host, port):
+        print(f"🔗 挂载代理: {candidate}")
+        return candidate
+    print(f"⚠️ 代理 {candidate} 不可用，改为直连")
+    return ""
 
+
+def run_account(account, index, total):
+    email = account["email"]
+    password = account["password"]
+    chat_id = account.get("tg_chat_id") or TG_CHAT_ID
+
+    print("=" * 60)
+    print(f"  账号 {index}/{total}: {mask_email(email)}")
+    print("=" * 60)
+
+    proxy_server = resolve_proxy(account)
     sb_kwargs = {"uc": True, "headless": HEADLESS, "locale_code": "en-US"}
     if proxy_server:
         sb_kwargs["proxy"] = proxy_server
@@ -841,25 +937,70 @@ def main():
             print(f"⚠️ 获取出口 IP 失败: {e}")
 
         try:
-            ok = login(sb)
+            ok = login(sb, email, password)
         except Exception as e:
             print(f"❌ 登录过程异常: {type(e).__name__}: {str(e)[:200]}")
-            screenshot(sb, "login-exception")
+            screenshot(sb, f"login-exception-{index}")
             ok = False
 
         if not ok:
-            screenshot(sb, "login-failed")
-            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
+            screenshot(sb, f"login-failed-{index}")
+            send_telegram_message(
+                format_notification("❌ 登录失败", error="Password 登录失败", email=email),
+                chat_id=chat_id,
+            )
             return
 
         try:
-            renew(sb)
+            renew(sb, email)
         except Exception as e:
             print(f"❌ 续期过程异常: {type(e).__name__}: {str(e)[:200]}")
-            screenshot(sb, "renew-exception")
-            send_telegram_message(format_notification("❌ 续期失败", error=f"{type(e).__name__}: {str(e)[:120]}"))
+            screenshot(sb, f"renew-exception-{index}")
+            send_telegram_message(
+                format_notification(
+                    "❌ 续期失败",
+                    error=f"{type(e).__name__}: {str(e)[:120]}",
+                    email=email,
+                ),
+                chat_id=chat_id,
+            )
 
-        print("🏁 脚本执行完毕")
+        print("🏁 该账号执行完毕")
+
+
+def main():
+    print("#" * 25)
+    print("   Bot-hosting 自动续期")
+    print("#" * 25)
+
+    accounts = load_accounts()
+    if not accounts:
+        print("ℹ️ 未配置账号：请在 Secrets 添加 EMAIL/PASSWORD，或 ACCOUNTS（多账号推荐）。")
+        sys.exit(1)
+
+    print(f"👥 共 {len(accounts)} 个账号: " + ", ".join(mask_email(a["email"]) for a in accounts))
+
+    for index, account in enumerate(accounts, 1):
+        try:
+            run_account(account, index, len(accounts))
+        except Exception as e:
+            print(f"❌ 账号 {index} 执行异常: {type(e).__name__}: {str(e)[:200]}")
+            send_telegram_message(
+                format_notification(
+                    "❌ 执行异常",
+                    error=f"{type(e).__name__}: {str(e)[:120]}",
+                    email=account["email"],
+                ),
+                chat_id=account.get("tg_chat_id") or TG_CHAT_ID,
+            )
+
+        if index < len(accounts):
+            delay = SLEEP_BETWEEN_ACCOUNTS + random.randint(0, 15)
+            if delay:
+                print(f"⏳ 等待 {delay} 秒后处理下一个账号...")
+                time.sleep(delay)
+
+    print("🏁 全部账号执行完毕")
 
 
 if __name__ == "__main__":

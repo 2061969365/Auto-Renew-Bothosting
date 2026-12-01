@@ -9,7 +9,7 @@ on:
 jobs:
   Renew-bot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     permissions:
       actions: write
       contents: read
@@ -41,8 +41,10 @@ jobs:
         env:
           EMAIL: ${{ secrets.EMAIL }}
           PASSWORD: ${{ secrets.PASSWORD }}
+          ACCOUNTS: ${{ secrets.ACCOUNTS }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          SLEEP_BETWEEN_ACCOUNTS: '30'
           IS_PROXY: ${{ secrets.NODE_LINK != '' && 'true' || 'false' }}
           PROXY_SERVER: socks5://127.0.0.1:1080
           HEADLESS: 'false'
