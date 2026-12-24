@@ -345,16 +345,40 @@ def dismiss_review_prompt(page):
 
 
 def fill_input(page, selectors, value, label):
+    last_err = ""
     for sel in selectors:
         try:
             loc = page.locator(sel).first
-            if loc.is_visible(timeout=1500):
-                loc.click()
-                loc.fill(value)
-                if loc.input_value() == value:
+            if loc.count() > 0 and loc.is_visible():
+                loc.click(timeout=5000)
+                loc.fill(value, timeout=8000)
+                v = loc.input_value(timeout=3000)
+                if v and v.strip() == value.strip():
                     return True
-        except Exception:
+        except Exception as e:
+            last_err = str(e)[:120]
             continue
+    # 原生 JS setter 兜底（Firefox/React 输入框偶发 click/fill 不稳定时使用）
+    try:
+        ok = page.evaluate("""({sels, v}) => {
+            for (const sel of sels) {
+                const el = document.querySelector(sel);
+                if (!el) continue;
+                const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (d && d.set) d.set.call(el, v); else el.value = v;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.dispatchEvent(new Event('blur', { bubbles: true }));
+                if (el.value === v) return true;
+            }
+            return false;
+        }""", {"sels": selectors, "v": value})
+        print(f"{label} JS 兜底填写: {ok}", flush=True)
+        if ok:
+            return True
+    except Exception as e:
+        last_err = str(e)[:120]
+    print(f"⚠️ {label} 填写失败 ({last_err})", flush=True)
     return False
 
 
@@ -601,7 +625,7 @@ def run_account(account, index: int, total: int) -> bool:
 
     proxy_server = resolve_proxy(account)
     proxy_dict = proxy_dict_from_url(proxy_server)
-    camou_kwargs = {"headless": False, "humanize": True, "geoip": True, "i_know_what_im_doing": True}
+    camou_kwargs = {"headless": False, "humanize": True, "geoip": True, "locale": "en-US", "i_know_what_im_doing": True}
     if proxy_dict:
         camou_kwargs["proxy"] = proxy_dict
 
