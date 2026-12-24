@@ -272,19 +272,27 @@ TS_BOX_JS = """() => {
 }"""
 
 
-def turnstile_present(page) -> bool:
+def find_ts_boxes(page):
+    """从 Playwright 帧树拿 Turnstile iframe 坐标（穿透闭合 shadow DOM）。"""
+    boxes = []
     try:
-        return page.evaluate("""() => {
-            for (const el of document.querySelectorAll('.cf-turnstile, iframe')) {
-                const r = el.getBoundingClientRect();
-                if (r.width >= 150 && r.width <= 500 && r.height >= 30) {
-                    if (el.tagName === 'IFRAME' || String(el.className).includes('cf-turnstile')) return true;
-                }
-            }
-            return false;
-        }""")
+        for f in page.frames:
+            u = f.url or ""
+            if "challenges.cloudflare.com" in u:
+                try:
+                    el = f.frame_element()
+                    b = el.bounding_box() if el else None
+                    if b and b["width"] >= 100 and b["height"] >= 20:
+                        boxes.append({"x": b["x"], "y": b["y"], "w": b["width"], "h": b["height"]})
+                except Exception:
+                    pass
     except Exception:
-        return False
+        pass
+    return boxes
+
+
+def turnstile_present(page) -> bool:
+    return bool(find_ts_boxes(page))
 
 
 def solve_turnstile(page, timeout=90, tag="Turnstile") -> bool:
@@ -297,9 +305,11 @@ def solve_turnstile(page, timeout=90, tag="Turnstile") -> bool:
             if tlen > 20:
                 print(f"✅ {tag}: Turnstile 通过 (token len={tlen})", flush=True)
                 return True
-            box = page.evaluate(TS_BOX_JS)
-            if box:
-                offset = 27 if attempt % 3 != 2 else 96
+            boxes = find_ts_boxes(page)
+            if boxes:
+                # 弹窗内有多个组件时优先弹窗内（最后一个通常是弹窗的）
+                box = boxes[-1] if len(boxes) > 1 else boxes[0]
+                offset = 27 if attempt % 3 != 2 else min(95, box["w"] * 0.3)
                 x, y = box["x"] + offset, box["y"] + box["h"] / 2
                 page.mouse.move(x - 40, y + 20, steps=8)
                 time.sleep(0.15)
@@ -403,8 +413,20 @@ def login(page, email: str, password: str) -> bool:
         time.sleep(1)
 
     if "/login" in page.url:
+        # 兜底：首次提交时验证码可能尚未渲染出来；若此时组件已出现且提示 captcha，补过验证码再提交一次
+        if turnstile_present(page) or "captcha" in page_text(page).lower():
+            print("🔄 首次提交缺少 captcha，补做 Turnstile 后重新提交...", flush=True)
+            if solve_turnstile(page, timeout=90, tag="登录补做"):
+                page.evaluate("() => { const b = document.querySelector('button[type=\"submit\"]'); if (b) b.click(); }")
+                d2 = time.time() + 45
+                while time.time() < d2:
+                    if "/login" not in page.url:
+                        break
+                    time.sleep(1)
+
+    if "/login" in page.url:
         print(f"❌ 登录后仍停留在登录页: {page.url}", flush=True)
-        print(f"   页面文本片段: {page_text(page)[:200]}", flush=True)
+        print(f"   页面文本片段: {page_text(page)[:300]}", flush=True)
         return False
 
     dismiss_review_prompt(page)
